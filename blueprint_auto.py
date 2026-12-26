@@ -24,7 +24,7 @@ def _paste_path_and_enter(file_path: Path) -> None:
 
 def _wait_for_model_loaded(win, model_label: str, timeout: int = 90) -> None:
     """Wait until the model appears in Model List, click it to select it, and verify Triangles count is populated."""
-    model_item = win.child_window(title=model_label, control_type="Text")
+    model_item = win.child_window(title=model_label, control_type="Text", found_index=0)
     model_item.wait("visible", timeout=timeout)
 
     for _ in range(timeout * 2):
@@ -137,7 +137,7 @@ class BlueprintSession:
             supported_stl.unlink()
 
         self.win.set_focus()
-        model_item = self.win.child_window(title=self.model_label, control_type="Text")
+        model_item = self.win.child_window(title=self.model_label, control_type="Text", found_index=0)
 
         delta_x = round(tilt_x_deg - self._cur_x, 2)
         delta_y = round(tilt_y_deg - self._cur_y, 2)
@@ -194,21 +194,24 @@ class BlueprintSession:
         _paste_path_and_enter(supported_stl)
         last_size = -1
         stable_ticks = 0
-        for _ in range(240):
+        for _ in range(480):
             if supported_stl.exists():
                 cur_size = supported_stl.stat().st_size
-                if cur_size > 0 and cur_size == last_size:
-                    stable_ticks += 1
-                    if stable_ticks >= 3:
+                if cur_size > 0:
+                    # Short-circuit immediately when Blueprint displays 'Save Successful.'
+                    if self.win.child_window(title="Save Successful.", control_type="Text").exists(timeout=0.05):
                         break
-                else:
-                    stable_ticks = 0
-                last_size = cur_size
-            time.sleep(0.5)
+                    if cur_size == last_size:
+                        stable_ticks += 1
+                        if stable_ticks >= 2:
+                            break
+                    else:
+                        stable_ticks = 0
+                    last_size = cur_size
+            time.sleep(0.2)
         else:
             raise TimeoutError(f"Timed out waiting for exported STL at {supported_stl}")
 
-        time.sleep(1.5)
         print(f"      Exported supported STL: {supported_stl.name} ({supported_stl.stat().st_size:,} bytes)")
         return supported_stl
 
