@@ -44,9 +44,10 @@ def _world_bounds(obj):
     zs = [p.z for p in pts]
     return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
 
-def _detect_risky_nubs(support_objs) -> list[str]:
+def _detect_risky_nubs(support_objs, mini_height: float = 0.0) -> list[str]:
     """
-    Detect unstable floating V-fans and lone pins (Z_min > 2.0 mm) without modifying geometry.
+    Detect unstable floating V-fans/lone pins (Z_min > 2.0 mm) AND tall ground-rooted
+    chin/face pillars (Z_max > 68% of miniature height) that indicate a face-down tilt.
     """
     warnings_out: list[str] = []
     if not support_objs:
@@ -95,11 +96,19 @@ def _detect_risky_nubs(support_objs) -> list[str]:
         c_max_y = max(bounds[idx][1][1] for idx in comp)
         c_max_z = max(bounds[idx][1][2] for idx in comp) - min_plate_z
 
-        if c_min_z <= 2.0:
-            continue
-
         span_x = c_max_x - c_min_x
         span_y = c_max_y - c_min_y
+        cx = (c_min_x + c_max_x) / 2.0
+        cy = (c_min_y + c_max_y) / 2.0
+
+        # Flag tall ground-rooted pillars reaching upper face/chin (> 68% of model height)
+        if c_min_z <= 2.0:
+            if mini_height > 0 and c_max_z > (0.68 * mini_height) and max(span_x, span_y) < 4.5:
+                warnings_out.append(
+                    f"high-pillar at X={cx:.1f}, Y={cy:.1f}, Z=0..{c_max_z:.1f} mm ({span_x:.1f}x{span_y:.1f} mm)"
+                )
+            continue
+
         z_cut_low = (c_min_z + min_plate_z) + 0.25 * (c_max_z - c_min_z)
         z_cut_high = (c_min_z + min_plate_z) + 0.75 * (c_max_z - c_min_z)
 
@@ -126,8 +135,6 @@ def _detect_risky_nubs(support_objs) -> list[str]:
         is_lone_pin = max(span_x, span_y) < 1.8
 
         if is_v_fan or is_lone_pin:
-            cx = (c_min_x + c_max_x) / 2.0
-            cy = (c_min_y + c_max_y) / 2.0
             kind = "V-fan" if is_v_fan else "lone-pin"
             warnings_out.append(
                 f"{kind} at X={cx:.1f}, Y={cy:.1f}, Z={c_min_z:.1f}..{c_max_z:.1f} mm ({span_x:.1f}x{span_y:.1f} mm)"
@@ -163,19 +170,24 @@ def main():
     loose_parts.sort(key=lambda o: len(o.data.vertices), reverse=True)
     mini_obj = loose_parts[0]
     support_objs = loose_parts[1:]
+    total_support_tris = sum(len(o.data.polygons) for o in support_objs)
 
-    if not support_objs:
-        print("[Blender] Warning: Only 1 mesh island found. Creating placeholder.")
-        bm = bmesh.new()
-        bmesh.ops.create_cube(bm, size=0.01)
-        empty_mesh = bpy.data.meshes.new("EmptySupportsMesh")
-        bm.to_mesh(empty_mesh)
-        bm.free()
-        supports_obj = bpy.data.objects.new("Supports", empty_mesh)
-        bpy.context.collection.objects.link(supports_obj)
-        support_objs = [supports_obj]
+    if not support_objs or total_support_tris < 1000:
+        print(f"[Blender] Warning: Support islands too small ({total_support_tris} tris). Creating placeholder.")
+        print(f"R2FDM_WARN:NO_SUPPORTS_GENERATED (Auto-Support produced only {total_support_tris} support triangles)")
+        if not support_objs:
+            bm = bmesh.new()
+            bmesh.ops.create_cube(bm, size=0.01)
+            empty_mesh = bpy.data.meshes.new("EmptySupportsMesh")
+            bm.to_mesh(empty_mesh)
+            bm.free()
+            supports_obj = bpy.data.objects.new("Supports", empty_mesh)
+            bpy.context.collection.objects.link(supports_obj)
+            support_objs = [supports_obj]
     else:
-        for w in _detect_risky_nubs(support_objs):
+        m_min, m_max = _world_bounds(mini_obj)
+        mini_height = m_max[2] - m_min[2]
+        for w in _detect_risky_nubs(support_objs, mini_height=mini_height):
             print(f"R2FDM_WARN:{w}")
 
     print(f"[Blender] Joining {len(support_objs)} support islands and thickening by {thicken_mm} mm...")
