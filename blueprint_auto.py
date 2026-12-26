@@ -41,12 +41,17 @@ def _wait_for_model_loaded(win, model_label: str, timeout: int = 90) -> None:
         time.sleep(0.5)
     raise TimeoutError(f"Timed out waiting for {model_label} mesh geometry to finish loading.")
 
-def run_blueprint(raw_stl: Path, supported_stl: Path, tilt_x_deg: float = -20.0) -> Path:
+def run_blueprint(
+    raw_stl: Path,
+    supported_stl: Path,
+    tilt_x_deg: float = -20.0,
+    tilt_y_deg: float = 0.0,
+) -> Path:
     """
     Automate HeyGears Blueprint Studio:
     1. Open 'Painted For Combat' project
     2. Import raw_stl and wait for it to finish loading and selecting
-    3. Rotate model on X-axis (default -20 deg)
+    3. Rotate model on X and/or Y axis
     4. Support -> Auto-Support -> Presets -> Painted For Combat -> Generate
     5. Export Selected Model As -> One STL File (*.stl)
     6. Force-close Blueprint Studio cleanly
@@ -60,7 +65,7 @@ def run_blueprint(raw_stl: Path, supported_stl: Path, tilt_x_deg: float = -20.0)
     kill_blueprint()
     time.sleep(1)
 
-    print(f"[1/3] Launching Blueprint Studio for {raw_stl.name}...")
+    print(f"[1/3] Launching Blueprint Studio for {raw_stl.name} (X={tilt_x_deg}°, Y={tilt_y_deg}°)...")
     subprocess.Popen([str(config.BLUEPRINT_EXE), "--force-renderer-accessibility"])
     time.sleep(3)
 
@@ -86,14 +91,25 @@ def run_blueprint(raw_stl: Path, supported_stl: Path, tilt_x_deg: float = -20.0)
         model_label = f"{raw_stl.stem} #0"
         _wait_for_model_loaded(win, model_label, timeout=90)
 
-        # 3. Open Rotate and tilt on X-axis (model is already selected)
-        rotate_btn = win.child_window(title="Rotate", control_type="Button")
-        rotate_btn.click_input()
-        x_box = win.child_window(control_type="Edit", found_index=0)
-        x_box.wait("visible", timeout=10)
-        x_box.click_input()
-        send_keys(f"^a{tilt_x_deg}{{ENTER}}")
-        time.sleep(1)
+        # 3. Rotate on X and/or Y if non-zero
+        if tilt_x_deg != 0.0 or tilt_y_deg != 0.0:
+            rotate_btn = win.child_window(title="Rotate", control_type="Button")
+            rotate_btn.click_input()
+            x_box = win.child_window(control_type="Edit", found_index=0)
+            x_box.wait("visible", timeout=10)
+
+            if tilt_x_deg != 0.0:
+                x_box.click_input()
+                send_keys(f"^a{tilt_x_deg}{{ENTER}}")
+                time.sleep(0.5)
+
+            if tilt_y_deg != 0.0:
+                y_box = win.child_window(control_type="Edit", found_index=1)
+                y_box.click_input()
+                send_keys(f"^a{tilt_y_deg}{{ENTER}}")
+                time.sleep(0.5)
+
+            time.sleep(0.5)
 
         # 4. Support -> Auto-Support -> Presets -> Painted For Combat -> Generate
         win.child_window(title="Support", control_type="Button").click_input()

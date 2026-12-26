@@ -18,11 +18,6 @@ def clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 def create_level_cube(target_obj, min_plate_z: float, size_xy: float = 0.4, height_z: float = 0.2):
-    """
-    Create a tiny anchor cube flush with the bottom of the support raft (min_plate_z)
-    directly beneath the miniature's footprint so Bambu Studio does not drop the elevated
-    miniature onto the build plate when split.
-    """
     bbox_world = [target_obj.matrix_world @ Vector(corner) for corner in target_obj.bound_box]
     center_x = sum(v.x for v in bbox_world) / 8.0
     center_y = sum(v.y for v in bbox_world) / 8.0
@@ -49,11 +44,9 @@ def _world_bounds(obj):
     zs = [p.z for p in pts]
     return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
 
-def _find_and_reinforce_risky_nubs(support_objs, extra_thicken_mm: float = 0.25) -> list[str]:
+def _detect_risky_nubs(support_objs) -> list[str]:
     """
-    Single source of truth for detecting & reinforcing unstable floating supports:
-    - Inverted V-fans: floating (Z_min > 2.0 mm), pinched bottom footprint (< 2.6 mm), wider top (> 1.3x bottom)
-    - Lone unbraced pins: floating (Z_min > 2.0 mm) with narrow overall XY footprint (< 1.8 mm)
+    Detect unstable floating V-fans and lone pins (Z_min > 2.0 mm) without modifying geometry.
     """
     warnings_out: list[str] = []
     if not support_objs:
@@ -110,18 +103,13 @@ def _find_and_reinforce_risky_nubs(support_objs, extra_thicken_mm: float = 0.25)
         z_cut_low = (c_min_z + min_plate_z) + 0.25 * (c_max_z - c_min_z)
         z_cut_high = (c_min_z + min_plate_z) + 0.75 * (c_max_z - c_min_z)
 
-        bot_pts = [
+        all_comp_pts = [
             support_objs[idx].matrix_world @ v.co
             for idx in comp
             for v in support_objs[idx].data.vertices
-            if (support_objs[idx].matrix_world @ v.co).z <= z_cut_low
         ]
-        top_pts = [
-            support_objs[idx].matrix_world @ v.co
-            for idx in comp
-            for v in support_objs[idx].data.vertices
-            if (support_objs[idx].matrix_world @ v.co).z >= z_cut_high
-        ]
+        bot_pts = [p for p in all_comp_pts if p.z <= z_cut_low]
+        top_pts = [p for p in all_comp_pts if p.z >= z_cut_high]
 
         is_v_fan = False
         if bot_pts and top_pts:
@@ -144,16 +132,6 @@ def _find_and_reinforce_risky_nubs(support_objs, extra_thicken_mm: float = 0.25)
             warnings_out.append(
                 f"{kind} at X={cx:.1f}, Y={cy:.1f}, Z={c_min_z:.1f}..{c_max_z:.1f} mm ({span_x:.1f}x{span_y:.1f} mm)"
             )
-            if extra_thicken_mm > 0:
-                for idx in comp:
-                    obj = support_objs[idx]
-                    bpy.ops.object.select_all(action="DESELECT")
-                    obj.select_set(True)
-                    bpy.context.view_layer.objects.active = obj
-                    mod = obj.modifiers.new(name="ReinforceNub", type="DISPLACE")
-                    mod.strength = extra_thicken_mm
-                    mod.mid_level = 0.0
-                    bpy.ops.object.modifier_apply(modifier=mod.name)
 
     return warnings_out
 
@@ -197,7 +175,7 @@ def main():
         bpy.context.collection.objects.link(supports_obj)
         support_objs = [supports_obj]
     else:
-        for w in _find_and_reinforce_risky_nubs(support_objs, extra_thicken_mm=0.25):
+        for w in _detect_risky_nubs(support_objs):
             print(f"R2FDM_WARN:{w}")
 
     print(f"[Blender] Joining {len(support_objs)} support islands and thickening by {thicken_mm} mm...")
