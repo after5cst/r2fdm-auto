@@ -17,7 +17,12 @@ def get_args():
 def clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
-def create_level_cube(target_obj, size_xy: float = 0.4, height_z: float = 0.2):
+def create_level_cube(target_obj, min_plate_z: float, size_xy: float = 0.4, height_z: float = 0.2):
+    """
+    Create a tiny anchor cube flush with the bottom of the support raft (min_plate_z)
+    directly beneath the miniature's footprint so Bambu Studio does not drop the elevated
+    miniature onto the build plate when split.
+    """
     bbox_world = [target_obj.matrix_world @ Vector(corner) for corner in target_obj.bound_box]
     center_x = sum(v.x for v in bbox_world) / 8.0
     center_y = sum(v.y for v in bbox_world) / 8.0
@@ -27,7 +32,7 @@ def create_level_cube(target_obj, size_xy: float = 0.4, height_z: float = 0.2):
     for v in bm.verts:
         v.co.x = center_x + (v.co.x * size_xy)
         v.co.y = center_y + (v.co.y * size_xy)
-        v.co.z = (v.co.z + 0.5) * height_z
+        v.co.z = min_plate_z + ((v.co.z + 0.5) * height_z)
 
     mesh = bpy.data.meshes.new("LevelCubeMesh")
     bm.to_mesh(mesh)
@@ -192,7 +197,7 @@ def main():
         bpy.context.collection.objects.link(supports_obj)
         support_objs = [supports_obj]
     else:
-        for w in _find_and_reinforce_risky_nubs(support_objs):
+        for w in _find_and_reinforce_risky_nubs(support_objs, extra_thicken_mm=0.25):
             print(f"R2FDM_WARN:{w}")
 
     print(f"[Blender] Joining {len(support_objs)} support islands and thickening by {thicken_mm} mm...")
@@ -211,8 +216,12 @@ def main():
         disp.mid_level = 0.0
         bpy.ops.object.modifier_apply(modifier=disp.name)
 
-    print("[Blender] Adding Z=0 level cube to miniature...")
-    level_cube = create_level_cube(mini_obj)
+    print("[Blender] Adding build-plate level cube to miniature...")
+    sup_min, _ = _world_bounds(supports_obj)
+    mini_min, _ = _world_bounds(mini_obj)
+    plate_z = min(sup_min[2], mini_min[2])
+    level_cube = create_level_cube(mini_obj, min_plate_z=plate_z)
+
     bpy.ops.object.select_all(action="DESELECT")
     mini_obj.select_set(True)
     level_cube.select_set(True)
