@@ -158,17 +158,24 @@ class BlueprintSession:
 
         if not self._preset_selected:
             self.win.child_window(title="Presets", control_type="Button").click_input()
-            time.sleep(0.8)
+            time.sleep(1.0)
             self.win.descendants(title="Painted For Combat", control_type="Text")[-1].click_input()
-            time.sleep(0.8)
+            time.sleep(1.2)
             self._preset_selected = True
 
         gen_btn = self.win.child_window(title="Generate", control_type="Button")
         gen_btn.wait("visible", timeout=10)
         gen_btn.click_input()
-        time.sleep(3.5)
+        time.sleep(2.5)
 
         del_btn = self.win.child_window(title="Delete ALL Supports", control_type="Button")
+        # Retry Generate once if the first click was swallowed while the preset finished loading
+        if not del_btn.is_enabled():
+            time.sleep(1.0)
+            if not del_btn.is_enabled():
+                gen_btn.click_input()
+                time.sleep(2.5)
+
         for _ in range(300):
             if del_btn.is_enabled():
                 break
