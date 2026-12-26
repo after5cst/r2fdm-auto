@@ -1,74 +1,29 @@
 import sys
 from pathlib import Path
-import numpy as np
-import trimesh
-from scipy.spatial import cKDTree
 import config
 from blueprint_auto import BlueprintSession
 from main import run_blender, build_3mf
 
 ORIENTATION_ANGLES = {
     "Flat": (0.0, 0.0),
-    "N": (20.0, 0.0),
-    "NW": (14.1, -14.1),
+    "N": (-20.0, 0.0),
+    "NW": (-14.1, -14.1),
     "W": (0.0, -20.0),
-    "SW": (-14.1, -14.1),
-    "S": (-20.0, 0.0),
-    "SE": (-14.1, 14.1),
+    "SW": (14.1, -14.1),
+    "S": (20.0, 0.0),
+    "SE": (14.1, 14.1),
     "E": (0.0, 20.0),
-    "NE": (14.1, 14.1),
+    "NE": (-14.1, 14.1),
 }
 
-SAFE_PLAN = {
-    "N": {
-        "cardinals": ["S", "W", "E"],
-        "diagonals": {"S": ["SW", "SE"], "W": ["SW"], "E": ["SE"]},
-    },
-    "S": {
-        "cardinals": ["N", "W", "E"],
-        "diagonals": {"N": ["NW", "NE"], "W": ["NW"], "E": ["NE"]},
-    },
-    "E": {
-        "cardinals": ["W", "N", "S"],
-        "diagonals": {"W": ["NW", "SW"], "N": ["NW"], "S": ["SW"]},
-    },
-    "W": {
-        "cardinals": ["E", "N", "S"],
-        "diagonals": {"E": ["NE", "SE"], "N": ["NE"], "S": ["SE"]},
-    },
+CARDINALS = ["N", "S", "W", "E"]
+
+CARDINAL_DIAGONALS = {
+    "N": ["NW", "NE"],
+    "S": ["SW", "SE"],
+    "W": ["NW", "SW"],
+    "E": ["NE", "SE"],
 }
-
-def detect_front_direction(stl_path: Path) -> str:
-    """
-    Estimate the miniature's primary front facing ('N', 'S', 'E', or 'W') using
-    Z-percentile upper-torso/head vertices (70th..92nd percentile, ignoring tall spear tips)
-    and bilateral mirror symmetry.
-    """
-    mesh = trimesh.load_mesh(stl_path, force="mesh")
-    if isinstance(mesh, trimesh.Scene):
-        mesh = trimesh.util.concatenate(list(mesh.geometry.values()))
-
-    verts = mesh.vertices
-    z1 = float(np.percentile(verts[:, 2], 70))
-    z2 = float(np.percentile(verts[:, 2], 92))
-    upper = verts[(verts[:, 2] >= z1) & (verts[:, 2] <= z2)]
-    if len(upper) < 50:
-        upper = verts
-
-    cx = float(np.median(upper[:, 0]))
-    cy = float(np.median(upper[:, 1]))
-    tree = cKDTree(upper)
-
-    mirror_x = np.column_stack([2.0 * cx - upper[:, 0], upper[:, 1], upper[:, 2]])
-    mirror_y = np.column_stack([upper[:, 0], 2.0 * cy - upper[:, 1], upper[:, 2]])
-
-    sym_err_x = float(tree.query(mirror_x)[0].mean())
-    sym_err_y = float(tree.query(mirror_y)[0].mean())
-
-    front_axis = "Y" if sym_err_x < sym_err_y else "X"
-    if front_axis == "X":
-        return "E" if (upper[:, 0] > cx).sum() > (upper[:, 0] < cx).sum() else "W"
-    return "S" if (upper[:, 1] > cy).sum() > (upper[:, 1] < cy).sum() else "N"
 
 def _eval_orientation(
     session: BlueprintSession,
@@ -98,11 +53,7 @@ def run_sweep(raw_stl: Path) -> tuple[Path, list[str]]:
     if not raw_stl.exists():
         raise FileNotFoundError(f"Input STL not found: {raw_stl}")
 
-    front = detect_front_direction(raw_stl)
-    plan = SAFE_PLAN[front]
-    safe_cardinals = plan["cardinals"]
-
-    print(f"Detected front facing: {front} -> Stage 1 testing Flat + safe cardinals {safe_cardinals}")
+    print(f"Stage 1: Testing Flat + all 4 cardinals {CARDINALS}")
 
     sweep_out_dir = config.OUTPUT_DIR / f"sweep_{raw_stl.stem}"
     sweep_out_dir.mkdir(parents=True, exist_ok=True)
@@ -111,8 +62,8 @@ def run_sweep(raw_stl: Path) -> tuple[Path, list[str]]:
     cardinal_scores: dict[str, int] = {}
 
     with BlueprintSession(raw_stl) as session:
-        # Stage 1: Flat + 3 safe cardinals (immediate early exit on 0 warnings)
-        for label in ["Flat"] + safe_cardinals:
+        # Stage 1: Flat + all 4 cardinals (immediate early exit on 0 warnings)
+        for label in ["Flat"] + CARDINALS:
             w_list = _eval_orientation(session, raw_stl, label, sweep_out_dir, results)
             if label != "Flat":
                 cardinal_scores[label] = len(w_list)
@@ -120,12 +71,12 @@ def run_sweep(raw_stl: Path) -> tuple[Path, list[str]]:
                 print(f"\nEarly exit: [{label}] achieved 0 risky floating supports!")
                 break
         else:
-            # Stage 2: Test only diagonals flanking the best-scoring cardinal(s)
+            # Stage 2: Test the 2 diagonals flanking the best-scoring cardinal(s)
             best_cardinal_score = min(cardinal_scores.values())
             top_cardinals = [c for c, score in cardinal_scores.items() if score == best_cardinal_score]
             diag_candidates: list[str] = []
             for c in top_cardinals:
-                for d in plan["diagonals"][c]:
+                for d in CARDINAL_DIAGONALS[c]:
                     if d not in diag_candidates:
                         diag_candidates.append(d)
 
@@ -137,7 +88,7 @@ def run_sweep(raw_stl: Path) -> tuple[Path, list[str]]:
                     break
 
     print("\n" + "=" * 60)
-    print(f"SINGLE-SESSION SWEEP SUMMARY FOR {raw_stl.name} (Front={front}, {len(results)} runs)")
+    print(f"SINGLE-SESSION SWEEP SUMMARY FOR {raw_stl.name} ({len(results)} runs)")
     print("=" * 60)
     ranked = sorted(results, key=lambda r: len(r[3]))
     for label, tx, ty, w_list, out_path in ranked:
@@ -148,5 +99,5 @@ def run_sweep(raw_stl: Path) -> tuple[Path, list[str]]:
     return best_3mf, winner_warnings
 
 if __name__ == "__main__":
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else (config.INPUT_DIR / "OrcSpearman02Figure.stl")
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else (config.INPUT_DIR / "OrcSpearSargeFigure.stl")
     run_sweep(target)
