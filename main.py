@@ -11,7 +11,6 @@ from lxml import etree
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 import config
-from blueprint_auto import run_blueprint
 
 TEMPLATE_3MF = config.TEMPLATES_DIR / "pfc_template.3mf"
 
@@ -162,28 +161,31 @@ def sanitize_stl_path(raw_stl: Path) -> Path:
     return clean_path
 
 def process_file(raw_stl: Path) -> list[str]:
-    """Run the full Resin2FDM pipeline and return a list of any risky-support warnings."""
+    """Run the full Resin2FDM pipeline (using the adaptive orientation sweep for raw STLs)."""
     raw_stl = sanitize_stl_path(raw_stl)
-    supported_stl = config.TEMP_DIR / f"{raw_stl.stem}_supported.stl"
     final_3mf = config.OUTPUT_DIR / f"{raw_stl.stem}.3mf"
 
     if is_already_supported(raw_stl):
         print(f"[1/3] Detected existing supports in {raw_stl.name}; skipping Blueprint Studio.")
+        supported_stl = config.TEMP_DIR / f"{raw_stl.stem}_supported.stl"
         shutil.copy2(raw_stl, supported_stl)
+        risky_warnings = run_blender(supported_stl, config.PROCESSED_DIR)
+        build_3mf(raw_stl.stem, config.PROCESSED_DIR, final_3mf)
     else:
-        run_blueprint(raw_stl, supported_stl)
+        from sweep_orientations import run_sweep
 
-    risky_warnings = run_blender(supported_stl, config.PROCESSED_DIR)
+        winning_3mf, risky_warnings = run_sweep(raw_stl)
+        shutil.copy2(winning_3mf, final_3mf)
+
     if risky_warnings:
-        print(f"WARNING: {len(risky_warnings)} pinched floating support(s) reinforced (+0.25 mm):")
+        print(f"WARNING: {len(risky_warnings)} risky floating support(s) in winning model:")
         for w in risky_warnings:
             print(f"   - {w}")
 
-    build_3mf(raw_stl.stem, config.PROCESSED_DIR, final_3mf)
-
-    print(f"Pipeline finished for {raw_stl.name} -> Opening in Bambu Studio...")
+    print(f"Pipeline finished for {raw_stl.name} -> Opening {final_3mf.name} in Bambu Studio...")
     os.startfile(final_3mf)
     return risky_warnings
+
 
 class StlHandler(FileSystemEventHandler):
     def on_created(self, event):

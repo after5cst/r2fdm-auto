@@ -41,114 +41,156 @@ def _wait_for_model_loaded(win, model_label: str, timeout: int = 90) -> None:
         time.sleep(0.5)
     raise TimeoutError(f"Timed out waiting for {model_label} mesh geometry to finish loading.")
 
-def run_blueprint(
-    raw_stl: Path,
-    supported_stl: Path,
-    tilt_x_deg: float = -20.0,
-    tilt_y_deg: float = 0.0,
-) -> Path:
-    """
-    Automate HeyGears Blueprint Studio:
-    1. Open 'Painted For Combat' project
-    2. Import raw_stl and wait for it to finish loading and selecting
-    3. Rotate model on X and/or Y axis
-    4. Support -> Auto-Support -> Presets -> Painted For Combat -> Generate
-    5. Export Selected Model As -> One STL File (*.stl)
-    6. Force-close Blueprint Studio cleanly
-    """
-    if not config.BLUEPRINT_EXE.exists():
-        raise FileNotFoundError(f"Blueprint executable not found at {config.BLUEPRINT_EXE}")
+class BlueprintSession:
+    """Keeps a single Blueprint Studio session open across multiple orientations."""
 
-    if supported_stl.exists():
-        supported_stl.unlink()
+    def __init__(self, raw_stl: Path):
+        self.raw_stl = raw_stl
+        self.model_label = f"{raw_stl.stem} #0"
+        self.win = None
+        self._preset_selected = False
+        self._cur_x = 0.0
+        self._cur_y = 0.0
 
-    kill_blueprint()
-    time.sleep(1)
+    def __enter__(self):
+        if not config.BLUEPRINT_EXE.exists():
+            raise FileNotFoundError(f"Blueprint executable not found at {config.BLUEPRINT_EXE}")
 
-    print(f"[1/3] Launching Blueprint Studio for {raw_stl.name} (X={tilt_x_deg}°, Y={tilt_y_deg}°)...")
-    subprocess.Popen([str(config.BLUEPRINT_EXE), "--force-renderer-accessibility"])
-    time.sleep(3)
+        kill_blueprint()
+        time.sleep(1)
 
-    try:
+        print(f"[1/3] Launching Blueprint Studio session for {self.raw_stl.name}...")
+        subprocess.Popen([str(config.BLUEPRINT_EXE), "--force-renderer-accessibility"])
+        time.sleep(3)
+
         app = Application(backend="uia").connect(title="Blueprint", timeout=15)
-        win = app.window(title="Blueprint")
-        win.set_focus()
+        self.win = app.window(title="Blueprint")
+        self.win.set_focus()
 
         # 1. Open 'Painted For Combat' project card
-        win.child_window(title="Painted For Combat", control_type="Text", found_index=0).double_click_input()
+        self.win.child_window(title="Painted For Combat", control_type="Text", found_index=0).double_click_input()
         time.sleep(4)
 
-        # 2. Import raw STL and wait until mesh geometry finishes loading and is selected
-        win.child_window(
+        # 2. Import raw STL once and wait until loaded & selected
+        self.win.child_window(
             title="Drag & Drop file(s) to start or click to import file(s) !",
             control_type="Text",
         ).click_input()
-        open_dlg = win.child_window(control_type="Window", found_index=0)
+        open_dlg = self.win.child_window(control_type="Window", found_index=0)
         open_dlg.wait("visible", timeout=15)
         time.sleep(0.5)
-        _paste_path_and_enter(raw_stl)
+        _paste_path_and_enter(self.raw_stl)
 
-        model_label = f"{raw_stl.stem} #0"
-        _wait_for_model_loaded(win, model_label, timeout=90)
+        _wait_for_model_loaded(self.win, self.model_label, timeout=90)
+        return self
 
-        # 3. Rotate on X and/or Y if non-zero
-        if tilt_x_deg != 0.0 or tilt_y_deg != 0.0:
-            rotate_btn = win.child_window(title="Rotate", control_type="Button")
-            rotate_btn.click_input()
-            x_box = win.child_window(control_type="Edit", found_index=0)
-            x_box.wait("visible", timeout=10)
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        kill_blueprint()
 
-            if tilt_x_deg != 0.0:
-                x_box.click_input()
-                send_keys(f"^a{tilt_x_deg}{{ENTER}}")
-                time.sleep(0.5)
+    def _dismiss_support_removal_popup(self) -> bool:
+        """Dismiss Blueprint's 'remove existing supports' modal dialog if shown. Returns True if dismissed."""
+        for btn_label in ("Confirm", "OK", "Yes"):
+            btn = self.win.child_window(title=btn_label, control_type="Button")
+            if btn.exists(timeout=0.4):
+                btn.click_input()
+                time.sleep(0.8)
+                return True
+        return False
 
-            if tilt_y_deg != 0.0:
-                y_box = win.child_window(control_type="Edit", found_index=1)
-                y_box.click_input()
-                send_keys(f"^a{tilt_y_deg}{{ENTER}}")
-                time.sleep(0.5)
+    def _apply_axis_delta(self, model_item, axis_index: int, delta_deg: float) -> None:
+        """Open Prepare -> Rotate and apply delta_deg to axis_index (0=X, 1=Y, 2=Z) sorted by screen position."""
+        self.win.set_focus()
+        time.sleep(0.3)
+        self.win.child_window(title="Prepare", control_type="Button").click_input()
+        time.sleep(0.8)
+        model_item.click_input()
+        time.sleep(0.4)
 
-            time.sleep(0.5)
+        rotate_btn = self.win.child_window(title="Rotate", control_type="Button")
+        rotate_btn.wait("visible", timeout=10)
+        rotate_btn.click_input()
+        time.sleep(0.6)
 
-        # 4. Support -> Auto-Support -> Presets -> Painted For Combat -> Generate
-        win.child_window(title="Support", control_type="Button").click_input()
-        time.sleep(1)
-        win.child_window(title="Auto-Support", control_type="Button").click_input()
-        time.sleep(1)
-        win.child_window(title="Presets", control_type="Button").click_input()
-        time.sleep(1)
-        win.descendants(title="Painted For Combat", control_type="Text")[-1].click_input()
-        time.sleep(1)
+        visible_edits = []
+        for e in self.win.descendants(control_type="Edit"):
+            r = e.rectangle()
+            if r.width() > 20 and r.height() > 10:
+                visible_edits.append((r.top, r.left, e))
+        visible_edits.sort(key=lambda item: (item[0], item[1]))
 
-        win.child_window(title="Generate", control_type="Button").click_input()
-        time.sleep(2.5)
-        del_btn = win.child_window(title="Delete ALL Supports", control_type="Button")
+        if len(visible_edits) <= axis_index:
+            raise RuntimeError(f"Expected at least {axis_index + 1} visible Rotate Edit boxes, found {len(visible_edits)}")
+
+        target_edit = visible_edits[axis_index][2]
+        target_edit.click_input()
+        send_keys(f"^a{delta_deg}{{ENTER}}")
+        time.sleep(0.8)
+
+        # If Blueprint popped up "remove supports", it discarded the rotation—re-apply it now!
+        if self._dismiss_support_removal_popup():
+            target_edit.click_input()
+            send_keys(f"^a{delta_deg}{{ENTER}}")
+            time.sleep(0.8)
+
+    def generate_for_angle(self, supported_stl: Path, tilt_x_deg: float, tilt_y_deg: float) -> Path:
+        if supported_stl.exists():
+            supported_stl.unlink()
+
+        self.win.set_focus()
+        model_item = self.win.child_window(title=self.model_label, control_type="Text")
+
+        delta_x = round(tilt_x_deg - self._cur_x, 2)
+        delta_y = round(tilt_y_deg - self._cur_y, 2)
+
+        if delta_x != 0.0:
+            self._apply_axis_delta(model_item, axis_index=0, delta_deg=delta_x)
+        if delta_y != 0.0:
+            self._apply_axis_delta(model_item, axis_index=1, delta_deg=delta_y)
+
+        self._cur_x = tilt_x_deg
+        self._cur_y = tilt_y_deg
+
+        # Switch to Support -> Auto-Support -> select preset once -> Generate
+        self.win.child_window(title="Support", control_type="Button").click_input()
+        time.sleep(0.8)
+        self.win.child_window(title="Auto-Support", control_type="Button").click_input()
+        time.sleep(0.8)
+
+        if not self._preset_selected:
+            self.win.child_window(title="Presets", control_type="Button").click_input()
+            time.sleep(0.8)
+            self.win.descendants(title="Painted For Combat", control_type="Text")[-1].click_input()
+            time.sleep(0.8)
+            self._preset_selected = True
+
+        gen_btn = self.win.child_window(title="Generate", control_type="Button")
+        gen_btn.wait("visible", timeout=10)
+        gen_btn.click_input()
+        time.sleep(3.5)
+
+        del_btn = self.win.child_window(title="Delete ALL Supports", control_type="Button")
         for _ in range(300):
             if del_btn.is_enabled():
                 break
             time.sleep(1)
         else:
             raise TimeoutError("Timed out waiting for Blueprint Studio Auto-Support to finish.")
-        time.sleep(1)
+        time.sleep(0.8)
 
-        # 5. Select model -> Export Selected Model As -> One STL File (*.stl)
-        win.set_focus()
-        model_item = win.child_window(title=model_label, control_type="Text")
+        # Export Selected Model As -> One STL File (*.stl)
+        self.win.set_focus()
         model_item.click_input()
-        time.sleep(0.5)
-        win.child_window(title="keyboard_arrow_down", control_type="Text", found_index=0).click_input()
-        time.sleep(1)
-        win.child_window(title="Export Selected Model As", control_type="Text").click_input()
-        time.sleep(0.5)
-        win.child_window(title="One STL File (*.stl)", control_type="Text").click_input()
+        time.sleep(0.4)
+        self.win.child_window(title="keyboard_arrow_down", control_type="Text", found_index=0).click_input()
+        time.sleep(0.8)
+        self.win.child_window(title="Export Selected Model As", control_type="Text").click_input()
+        time.sleep(0.4)
+        self.win.child_window(title="One STL File (*.stl)", control_type="Text").click_input()
 
-        # Wait for the Windows Save As dialog to appear before pasting the output path
-        save_dlg = win.child_window(control_type="Window", found_index=0)
+        save_dlg = self.win.child_window(control_type="Window", found_index=0)
         save_dlg.wait("visible", timeout=15)
         time.sleep(0.5)
 
-        # 6. Paste output path in Windows Save dialog and wait until file finishes writing
         _paste_path_and_enter(supported_stl)
         last_size = -1
         stable_ticks = 0
@@ -166,8 +208,16 @@ def run_blueprint(
         else:
             raise TimeoutError(f"Timed out waiting for exported STL at {supported_stl}")
 
+        time.sleep(1.5)
         print(f"      Exported supported STL: {supported_stl.name} ({supported_stl.stat().st_size:,} bytes)")
         return supported_stl
 
-    finally:
-        kill_blueprint()
+def run_blueprint(
+    raw_stl: Path,
+    supported_stl: Path,
+    tilt_x_deg: float = -20.0,
+    tilt_y_deg: float = 0.0,
+) -> Path:
+    """Single-model wrapper using BlueprintSession."""
+    with BlueprintSession(raw_stl) as session:
+        return session.generate_for_angle(supported_stl, tilt_x_deg=tilt_x_deg, tilt_y_deg=tilt_y_deg)
