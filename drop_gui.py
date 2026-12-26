@@ -171,8 +171,9 @@ class DropApp(TkinterDnD.Tk):
         self.after(0, lambda: (self.status_var.set(text), self.status_label.configure(fg=color)))
 
     def _worker_loop(self):
-        from main import process_file
-
+        from main import process_file, cleanup_temp_files
+        cleanup_temp_files(max_age_seconds=3600)
+        
         while True:
             stl_path = self.job_queue.get()
             try:

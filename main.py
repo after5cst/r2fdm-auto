@@ -14,6 +14,41 @@ import config
 
 TEMPLATE_3MF = config.TEMPLATES_DIR / "pfc_template.3mf"
 
+def cleanup_temp_files(max_age_seconds: int = 3600, sweep_max_age_seconds: int = 86400) -> int:
+    """
+    Delete temporary files older than max_age_seconds (1 hour) from TEMP_DIR and PROCESSED_DIR,
+    and remove old output/sweep_* directories older than sweep_max_age_seconds (24 hours).
+    """
+    now = time.time()
+    removed = 0
+    for folder in (config.TEMP_DIR, config.PROCESSED_DIR):
+        if not folder.exists():
+            continue
+        for item in folder.iterdir():
+            if not item.is_file():
+                continue
+            try:
+                if (now - item.stat().st_mtime) >= max_age_seconds:
+                    item.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                pass
+
+    if config.OUTPUT_DIR.exists():
+        for item in config.OUTPUT_DIR.iterdir():
+            if item.is_dir() and item.name.startswith("sweep_"):
+                try:
+                    if (now - item.stat().st_mtime) >= sweep_max_age_seconds:
+                        shutil.rmtree(item, ignore_errors=True)
+                        removed += 1
+                except OSError:
+                    pass
+
+    if removed:
+        print(f"[Cleanup] Removed {removed} expired temp file(s) / old sweep folder(s).")
+    return removed
+
+
 def is_already_supported(stl_path: Path, min_clusters: int = 8) -> bool:
     """Return True if the STL already contains a multi-pillar support structure."""
     try:
@@ -162,6 +197,7 @@ def sanitize_stl_path(raw_stl: Path) -> Path:
 
 def process_file(raw_stl: Path) -> list[str]:
     """Run the full Resin2FDM pipeline (using the adaptive orientation sweep for raw STLs)."""
+    cleanup_temp_files(max_age_seconds=3600)
     raw_stl = sanitize_stl_path(raw_stl)
     final_3mf = config.OUTPUT_DIR / f"{raw_stl.stem}.3mf"
 
@@ -186,7 +222,6 @@ def process_file(raw_stl: Path) -> list[str]:
     os.startfile(final_3mf)
     return risky_warnings
 
-
 class StlHandler(FileSystemEventHandler):
     def on_created(self, event):
         if event.is_directory or not event.src_path.lower().endswith(".stl"):
@@ -197,13 +232,18 @@ class StlHandler(FileSystemEventHandler):
 
 def main() -> None:
     config.INPUT_DIR.mkdir(parents=True, exist_ok=True)
+    cleanup_temp_files(max_age_seconds=3600)
     print(f"Watching {config.INPUT_DIR} for new .stl files... (Press Ctrl+C to stop)")
     observer = Observer()
     observer.schedule(StlHandler(), str(config.INPUT_DIR), recursive=False)
     observer.start()
+    last_cleanup = time.time()
     while True:
         try:
-            time.sleep(1)
+            time.sleep(5)
+            if (time.time() - last_cleanup) >= 900:
+                cleanup_temp_files(max_age_seconds=3600)
+                last_cleanup = time.time()
         except KeyboardInterrupt:
             observer.stop()
             break
