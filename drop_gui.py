@@ -1,5 +1,7 @@
 import sys
 sys.coinit_flags = 2
+import warnings
+warnings.filterwarnings("ignore", message="Apply externally defined coinit_flags")
 
 import ctypes
 import queue
@@ -175,13 +177,20 @@ class DropApp(TkinterDnD.Tk):
             stl_path = self.job_queue.get()
             try:
                 self._set_status(f"Running: {stl_path.name}...", "#f9e2af")
-                process_file(stl_path)
-                self._set_status(f"Done! Opened {stl_path.stem}.3mf in Bambu Studio", "#a6e3a1")
+                warnings_list = process_file(stl_path)
+                if warnings_list:
+                    self._set_status(
+                        f"Done with {len(warnings_list)} support warning(s) — check log!",
+                        "#fab387",
+                    )
+                else:
+                    self._set_status(f"Done! Opened {stl_path.stem}.3mf in Bambu Studio", "#a6e3a1")
             except Exception as exc:
                 self._set_status(f"Failed on {stl_path.name}: {exc}", "#f38ba8")
                 self._append_log(traceback.format_exc())
             finally:
                 self.job_queue.task_done()
+
 
 if __name__ == "__main__":
     mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Global\\Resin2FDMDropZoneMutex")

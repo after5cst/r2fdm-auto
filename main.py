@@ -15,7 +15,27 @@ from blueprint_auto import run_blueprint
 
 TEMPLATE_3MF = config.TEMPLATES_DIR / "pfc_template.3mf"
 
-def run_blender(supported_stl: Path, output_dir: Path):
+def is_already_supported(stl_path: Path, min_clusters: int = 8) -> bool:
+    """Return True if the STL already contains a multi-pillar support structure."""
+    try:
+        header = stl_path.read_bytes()[:80].lower()
+        if b"blueprint" in header:
+            return True
+
+        mesh = trimesh.load_mesh(stl_path, force="mesh")
+        if isinstance(mesh, trimesh.Scene):
+            geoms = list(mesh.geometry.values())
+            if not geoms:
+                return False
+            mesh = trimesh.util.concatenate(geoms)
+
+        parts = mesh.split(only_watertight=False)
+        return len(parts) >= (min_clusters * 4)
+    except Exception as exc:
+        print(f"      [warn] Support detection check failed ({exc}); running Blueprint Studio.")
+        return False
+
+def run_blender(supported_stl: Path, output_dir: Path) -> list[str]:
     print(f"[2/3] Running headless Blender on {supported_stl.name}...")
     if not config.BLENDER_EXE.exists():
         raise FileNotFoundError(f"Blender executable not found at {config.BLENDER_EXE}")
@@ -27,7 +47,14 @@ def run_blender(supported_stl: Path, output_dir: Path):
         str(supported_stl),
         str(output_dir),
     ]
-    subprocess.run(cmd, check=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    warnings_out: list[str] = []
+    for line in res.stdout.splitlines():
+        if line.startswith("R2FDM_WARN:"):
+            warnings_out.append(line.removeprefix("R2FDM_WARN:").strip())
+        elif line.startswith("[Blender]"):
+            print(line)
+    return warnings_out
 
 def _build_object_112_bytes(mini_mesh: trimesh.Trimesh, supports_mesh: trimesh.Trimesh) -> bytes:
     ns_core = "http://microsoft.com"
@@ -134,17 +161,29 @@ def sanitize_stl_path(raw_stl: Path) -> Path:
         shutil.move(str(raw_stl), str(clean_path))
     return clean_path
 
-def process_file(raw_stl: Path):
+def process_file(raw_stl: Path) -> list[str]:
+    """Run the full Resin2FDM pipeline and return a list of any risky-support warnings."""
     raw_stl = sanitize_stl_path(raw_stl)
     supported_stl = config.TEMP_DIR / f"{raw_stl.stem}_supported.stl"
     final_3mf = config.OUTPUT_DIR / f"{raw_stl.stem}.3mf"
 
-    run_blueprint(raw_stl, supported_stl)
-    run_blender(supported_stl, config.PROCESSED_DIR)
+    if is_already_supported(raw_stl):
+        print(f"[1/3] Detected existing supports in {raw_stl.name}; skipping Blueprint Studio.")
+        shutil.copy2(raw_stl, supported_stl)
+    else:
+        run_blueprint(raw_stl, supported_stl)
+
+    risky_warnings = run_blender(supported_stl, config.PROCESSED_DIR)
+    if risky_warnings:
+        print(f"WARNING: {len(risky_warnings)} pinched floating support(s) reinforced (+0.25 mm):")
+        for w in risky_warnings:
+            print(f"   - {w}")
+
     build_3mf(raw_stl.stem, config.PROCESSED_DIR, final_3mf)
 
     print(f"Pipeline finished for {raw_stl.name} -> Opening in Bambu Studio...")
     os.startfile(final_3mf)
+    return risky_warnings
 
 class StlHandler(FileSystemEventHandler):
     def on_created(self, event):
@@ -154,14 +193,19 @@ class StlHandler(FileSystemEventHandler):
         time.sleep(1)
         process_file(raw_stl)
 
-if __name__ == "__main__":
+def main() -> None:
+    config.INPUT_DIR.mkdir(parents=True, exist_ok=True)
     print(f"Watching {config.INPUT_DIR} for new .stl files... (Press Ctrl+C to stop)")
     observer = Observer()
     observer.schedule(StlHandler(), str(config.INPUT_DIR), recursive=False)
     observer.start()
-    try:
-        while True:
+    while True:
+        try:
             time.sleep(1)
-    except KeyboardInterrupt:
-        observer.stop()
+        except KeyboardInterrupt:
+            observer.stop()
+            break
     observer.join()
+
+if __name__ == "__main__":
+    main()
