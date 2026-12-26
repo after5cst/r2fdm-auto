@@ -1,0 +1,21 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+*.lnk
+input/*
+!input/.gitkeep
+temp/*
+!temp/.gitkeep
+!temp/processed/
+temp/processed/*
+!temp/processed/.gitkeep
+output/*
+!output/.gitkeep
+templates/*.3mf
+
+# Virtual environments
+.venv
